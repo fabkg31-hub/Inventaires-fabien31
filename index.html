@@ -92,7 +92,7 @@ body{margin:0;padding-top:env(safe-area-inset-top,0px)}
 <button id="lock-reset" type="button" class="small">Mot de passe oublié</button></form></div>
 <div class="wrap">
   <header><h1>Inventaire scan</h1><span class="sub" id="head-sub"></span></header>
-  <div id="camwrap" class="camwrap" hidden><div class="camframe"><video id="cam" playsinline muted autoplay></video><div class="aim"></div><div id="cammsg" class="cammsg">Démarrage de la caméra…</div><button id="torchbtn" class="torch" data-act="torch" hidden>Lampe</button></div></div>
+  <div id="camwrap" class="camwrap" hidden><div class="camframe"><video id="cam" playsinline muted autoplay></video><div class="aim"></div><div id="cammsg" class="cammsg">Démarrage de la caméra…</div><button id="torchbtn" class="torch" data-act="torch" hidden>Lampe</button><button id="zoombtn" class="torch" style="top:44px" data-act="zoom" hidden>Zoom</button></div></div>
   <main id="main"></main>
 </div>
 <nav role="tablist" aria-label="Sections">
@@ -196,13 +196,13 @@ async function startCam(){
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){setCamMsg("Caméra non disponible ici (il faut une adresse https).");return;}
   CAM.starting=true;
   try{
-    var st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1280},height:{ideal:720}},audio:false});
+    var st=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:1920},height:{ideal:1080}},audio:false});
     if(!wantStream()){st.getTracks().forEach(function(t){t.stop();});CAM.starting=false;return;}
     CAM.stream=st;var v=$("#cam");v.srcObject=st;try{await v.play();}catch(e){}
     try{
       var tr=st.getVideoTracks()[0],cp=tr.getCapabilities?tr.getCapabilities():null;
       if(cp&&cp.focusMode&&cp.focusMode.indexOf("continuous")>=0)await tr.applyConstraints({advanced:[{focusMode:"continuous"}]});
-      $("#torchbtn").hidden=!(cp&&cp.torch);
+      $("#torchbtn").hidden=!(cp&&cp.torch);CAM.zoomCap=cp&&cp.zoom?cp.zoom:null;CAM.zoomLvl=1;$("#zoombtn").hidden=!CAM.zoomCap;
     }catch(e){}
     setCamMsg("Vise le code-barres");
     loop();
@@ -213,6 +213,12 @@ function stopCam(){
   clearTimeout(CAM.timer);CAM.pending=false;
   if(CAM.stream){CAM.stream.getTracks().forEach(function(t){t.stop();});CAM.stream=null;var v=$("#cam");if(v)v.srcObject=null;}
   CAM.torchOn=false;
+}
+async function cycleZoom(){
+  if(!CAM.stream||!CAM.zoomCap)return;
+  var steps=[1,1.6,2.4].filter(function(z){return z>=CAM.zoomCap.min&&z<=CAM.zoomCap.max;});if(!steps.length)return;
+  var i=steps.indexOf(CAM.zoomLvl);CAM.zoomLvl=steps[(i+1)%steps.length];
+  try{await CAM.stream.getVideoTracks()[0].applyConstraints({advanced:[{zoom:CAM.zoomLvl}]});$("#zoombtn").textContent="Zoom x"+CAM.zoomLvl;}catch(e){}
 }
 async function toggleTorch(){
   if(!CAM.stream)return;
@@ -252,18 +258,30 @@ function validCode(c){
 }
 function loadScript(src){return new Promise(function(res,rej){var s=document.createElement("script");s.src=src;s.onload=res;s.onerror=rej;document.head.appendChild(s);});}
 async function detectFrame(v){
+  var vw=v.videoWidth,vh=v.videoHeight;
+  CAM.tickN=(CAM.tickN||0)+1;
+  var mode=CAM.tickN%3;   /* 0: zone centrale contrastée, 1: image entière, 2: zone centrale brute */
+  var c=CAM.canvas||(CAM.canvas=document.createElement("canvas")),ctx=c.getContext("2d",{willReadFrequently:true});
+  var src=v;
+  if(mode!==1){
+    var sx=Math.round(vw*.06),sy=Math.round(vh*.2),sw=Math.round(vw*.88),sh=Math.round(vh*.6);
+    var sc=Math.min(1,1280/sw);c.width=Math.round(sw*sc);c.height=Math.round(sh*sc);
+    ctx.filter=mode===0?"grayscale(1) contrast(1.9) brightness(1.08)":"none";
+    ctx.drawImage(v,sx,sy,sw,sh,0,0,c.width,c.height);ctx.filter="none";
+    src=c;
+  }
   if("BarcodeDetector" in window){
     if(!CAM.det){
       var f=["ean_13","ean_8","upc_a","upc_e","code_128","code_39"];
       try{var sup=await BarcodeDetector.getSupportedFormats();f=f.filter(function(x){return sup.indexOf(x)>=0;});}catch(e){}
       CAM.det=new BarcodeDetector({formats:f});
     }
-    var r=await CAM.det.detect(v);return r&&r.length?r[0].rawValue:null;
+    var r=await CAM.det.detect(src);return r&&r.length?r[0].rawValue:null;
   }
   if(!window.ZXing)await loadScript("vendor/zxing.min.js");
-  var c=CAM.canvas||(CAM.canvas=document.createElement("canvas"));
-  var w=Math.min(v.videoWidth,800),h=Math.round(v.videoHeight*w/v.videoWidth);
-  c.width=w;c.height=h;c.getContext("2d").drawImage(v,0,0,w,h);
+  if(src===v){
+    var w=Math.min(vw,900),h=Math.round(vh*w/vw);c.width=w;c.height=h;ctx.drawImage(v,0,0,w,h);
+  }
   if(!CAM.zx){CAM.zx=new ZXing.MultiFormatReader();var hints=new Map();hints.set(ZXing.DecodeHintType.TRY_HARDER,true);CAM.zx.setHints(hints);}
   try{return CAM.zx.decode(new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(c)))).getText();}
   catch(e){return null;}
@@ -403,7 +421,7 @@ function problems(){
 async function exportXlsx(share){
   var head=["Référence","Réf. fournisseur","EAN","EAN ajouté(s)","Nom","Marque","Stock PrestaShop","Quantité comptée","Écart","Statut"];
   var wb=XLSX.utils.book_new();
-  var ws=XLSX.utils.aoa_to_sheet([head].concat(rowsFull()));
+  var mainRows=[head].concat(rowsFull());var ws=XLSX.utils.aoa_to_sheet(mainRows);
   ws["!cols"]=[{wch:16},{wch:18},{wch:15},{wch:15},{wch:44},{wch:16},{wch:16},{wch:16},{wch:8},{wch:12}];
   XLSX.utils.book_append_sheet(wb,ws,"Inventaire");
   var P=problems(),pr=[["Type","Référence","EAN","Nom","Stock PrestaShop","Quantité comptée","Écart"]];
@@ -412,15 +430,21 @@ async function exportXlsx(share){
   P.unk.forEach(function(u){pr.push(["Hors liste","",u.code,u.note||"","",u.qty,""]);});
   var ws2=XLSX.utils.aoa_to_sheet(pr);ws2["!cols"]=[{wch:14},{wch:16},{wch:15},{wch:44},{wch:16},{wch:16},{wch:8}];
   XLSX.utils.book_append_sheet(wb,ws2,"À vérifier");
+  var exRows=[["Code scanné","EAN","Réf. produit","Réf. fournisseur","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.ean||"",x.ref||"",x.sref||"",x.qty,x.note||""];}));
   if(S.extras.length){var ws3=XLSX.utils.aoa_to_sheet([["Code scanné","EAN","Réf. produit","Réf. fournisseur","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.ean||"",x.ref||"",x.sref||"",x.qty,x.note||""];})));ws3["!cols"]=[{wch:18},{wch:16},{wch:18},{wch:18},{wch:10},{wch:40}];XLSX.utils.book_append_sheet(wb,ws3,"Hors liste");}
   var buf=XLSX.write(wb,{type:"array",bookType:"xlsx"});
   var name="inventaire-"+new Date().toISOString().slice(0,10)+".xlsx";
   var type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   var blob=new Blob([buf],{type:type});
-  if(share&&navigator.canShare){
-    try{var file=new File([blob],name,{type:type});
-      if(navigator.canShare({files:[file]})){await navigator.share({files:[file],title:name});return;}
-    }catch(e){if(e&&e.name==="AbortError")return;}
+  if(share){
+    var day=new Date().toISOString().slice(0,10),files=[];
+    var csv=function(rows){return "\ufeff"+rows.map(function(r){return r.map(function(v){v=String(v==null?"":v);return /[;"\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}).join(";");}).join("\r\n");};
+    files.push(new File([csv(mainRows)],"inventaire-"+day+".csv",{type:"text/csv"}));
+    if(pr.length>1)files.push(new File([csv(pr)],"a-verifier-"+day+".csv",{type:"text/csv"}));
+    if(S.extras.length)files.push(new File([csv(exRows)],"hors-liste-"+day+".csv",{type:"text/csv"}));
+    try{if(navigator.canShare&&navigator.canShare({files:files})){await navigator.share({files:files,title:"Inventaire "+day});return;}}
+    catch(e){if(e&&e.name==="AbortError")return;}
+    toast("Partage indisponible ici : le fichier Excel est téléchargé à la place.");
   }
   var u=URL.createObjectURL(blob),el=document.createElement("a");el.href=u;el.download=name;document.body.appendChild(el);el.click();
   setTimeout(function(){URL.revokeObjectURL(u);el.remove();},3000);toast("Fichier téléchargé : "+name);
@@ -517,7 +541,7 @@ function vEnd(){
   if(!S.ended)return h+'<button class="primary" style="width:100%" data-act="end">Marquer fin d\'inventaire</button></div>';
   var P=problems();
   h+='<div class="row"><span class="pill '+(P.ec.length?'warn':'ok')+'">'+P.ec.length+' écart'+(P.ec.length>1?'s':'')+'</span><span class="pill '+(P.ns.length?'warn':'ok')+'">'+P.ns.length+' non scanné'+(P.ns.length>1?'s':'')+'</span><span class="pill '+(P.unk.length?'bad':'ok')+'">'+P.unk.length+' hors liste</span></div>'
-    +'<div class="row" style="margin-top:12px"><button class="primary grow" data-act="export">Exporter en Excel</button><button data-act="share">Partager (Drive…)</button><button data-act="reopen">Reprendre</button></div></div>';
+    +'<div class="row" style="margin-top:12px"><button class="primary grow" data-act="export">Exporter en Excel</button><button data-act="share">Envoyer vers Drive (CSV)</button><button data-act="reopen">Reprendre</button></div></div>';
   if(P.ec.length)h+='<div class="card"><h2>Écarts avec PrestaShop</h2><div class="list">'+P.ec.map(function(x){var p=S.products[x.i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+' · PrestaShop '+p.stock+' · compté '+S.counts[x.i]+'</div></div><span class="pill '+(x.d<0?'bad':'warn')+'">'+(x.d>0?'+':'')+x.d+'</span></div>';}).join('')+'</div></div>';
   if(P.ns.length)h+='<div class="card"><h2>Jamais scannés</h2><div class="list">'+P.ns.map(function(x){var p=S.products[x.i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+'</div></div><span class="pill warn">stock '+p.stock+'</span></div>';}).join('')+'</div></div>';
   if(P.unk.length)h+='<div class="card"><h2>Hors liste</h2><div class="list">'+P.unk.map(function(u){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(u.code)+'</div>'+xmeta(u)+'</div><span class="pill bad">qté '+u.qty+'</span></div>';}).join('')+'</div></div>';
@@ -583,6 +607,7 @@ document.addEventListener("click",function(e){
   else if(a==="ocr"){ocrRead();}
   else if(a==="lockapp"){try{localStorage.removeItem(SESKEY);}catch(e){}location.reload();}
   else if(a==="torch"){toggleTorch();}
+  else if(a==="zoom"){cycleZoom();}
   else if(a==="apply"){applyImport();}
   else if(a==="cancel-import"){UI.pending=null;render();}
   else if(a==="clear"){UI.confirmClear=true;render();}
