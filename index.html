@@ -418,6 +418,10 @@ function problems(){
   ec.sort(function(a,b){return Math.abs(b.d)-Math.abs(a.d);});
   return{ec:ec,ns:ns,unk:S.extras};
 }
+function baseName(){
+  var b=String(S.fileName||"inventaire").replace(/\.[^.]+$/,"").replace(/[^\p{L}\p{N} ._-]/gu,"").replace(/\s+/g," ").trim();
+  return b||"inventaire";
+}
 async function exportXlsx(share){
   var head=["Référence","Réf. fournisseur","EAN","EAN ajouté(s)","Nom","Marque","Stock PrestaShop","Quantité comptée","Écart","Statut"];
   var wb=XLSX.utils.book_new();
@@ -432,16 +436,20 @@ async function exportXlsx(share){
   XLSX.utils.book_append_sheet(wb,ws2,"À vérifier");
   var exRows=[["Code scanné","EAN","Réf. produit","Réf. fournisseur","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.ean||"",x.ref||"",x.sref||"",x.qty,x.note||""];}));
   if(S.extras.length){var ws3=XLSX.utils.aoa_to_sheet([["Code scanné","EAN","Réf. produit","Réf. fournisseur","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.ean||"",x.ref||"",x.sref||"",x.qty,x.note||""];})));ws3["!cols"]=[{wch:18},{wch:16},{wch:18},{wch:18},{wch:10},{wch:40}];XLSX.utils.book_append_sheet(wb,ws3,"Hors liste");}
+  var impRows=[["Référence #","Quantité"]];
+  S.products.forEach(function(p,i){if(counted(i))impRows.push([p.ref||p.ean,S.counts[i]]);});
+  var ws4=XLSX.utils.aoa_to_sheet(impRows);ws4["!cols"]=[{wch:22},{wch:10}];XLSX.utils.book_append_sheet(wb,ws4,"À importer");
   var buf=XLSX.write(wb,{type:"array",bookType:"xlsx"});
-  var name="inventaire-"+new Date().toISOString().slice(0,10)+".xlsx";
+  var base=baseName(),name=base+" - inventaire.xlsx";
   var type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   var blob=new Blob([buf],{type:type});
   if(share){
     var day=new Date().toISOString().slice(0,10),files=[];
-    var csv=function(rows){return "\ufeff"+rows.map(function(r){return r.map(function(v){v=String(v==null?"":v);return /[;"\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}).join(";");}).join("\r\n");};
-    files.push(new File([csv(mainRows)],"inventaire-"+day+".csv",{type:"text/csv"}));
-    if(pr.length>1)files.push(new File([csv(pr)],"a-verifier-"+day+".csv",{type:"text/csv"}));
-    if(S.extras.length)files.push(new File([csv(exRows)],"hors-liste-"+day+".csv",{type:"text/csv"}));
+    var csv=function(rows,nobom){return (nobom?"":"\ufeff")+rows.map(function(r){return r.map(function(v){v=String(v==null?"":v);return /[;"\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;}).join(";");}).join("\r\n");};
+    files.push(new File([csv(mainRows)],base+" - inventaire.csv",{type:"text/csv"}));
+    if(pr.length>1)files.push(new File([csv(pr)],base+" - à vérifier.csv",{type:"text/csv"}));
+    files.push(new File([csv(impRows,true)],base+" - à importer.csv",{type:"text/csv"}));
+    if(S.extras.length)files.push(new File([csv(exRows)],base+" - hors liste.csv",{type:"text/csv"}));
     try{if(navigator.canShare&&navigator.canShare({files:files})){await navigator.share({files:files,title:"Inventaire "+day});return;}}
     catch(e){if(e&&e.name==="AbortError")return;}
     toast("Partage indisponible ici : le fichier Excel est téléchargé à la place.");
