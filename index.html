@@ -62,6 +62,10 @@ nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--surface
   padding-bottom:env(safe-area-inset-bottom,0px);padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px);z-index:5}
 .tab{flex:1;border:0;border-radius:0;background:none;padding:14px 4px;font-size:.85rem;color:var(--muted)}
 .tab[aria-selected=true]{color:var(--accent);box-shadow:inset 0 3px 0 var(--accent)}
+.exit{position:fixed;inset:0;z-index:200;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:24px}
+.exit .box{background:var(--bg);color:var(--fg);border-radius:12px;padding:20px;width:100%;max-width:340px;display:flex;flex-direction:column;gap:12px}
+.exit h2{margin:0;font-size:1.1rem}
+.exit p{margin:0}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:8px;z-index:20;max-width:90%}
 .map{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 label{font-size:.8rem;color:var(--muted);display:block;margin-bottom:2px}
@@ -101,6 +105,7 @@ body{margin:0;padding-top:env(safe-area-inset-top,0px)}
   <button class="tab" role="tab" data-tab="end">Fin</button>
   <button class="tab" role="tab" data-tab="data">Liste</button>
 </nav>
+<div id="exitdlg" class="exit" role="alertdialog" aria-modal="true" aria-labelledby="exit-t" hidden><div class="box"><h2 id="exit-t">Quitter l'inventaire ?</h2><p class="meta">Ton comptage est gardé dans le téléphone.</p><div class="row"><button id="exit-stay" class="primary grow" type="button">Rester</button><button id="exit-go" type="button">Quitter</button></div></div></div>
 <div id="toast" class="toast" hidden></div>
 <script src="vendor/xlsx.full.min.js"></script>
 <script>
@@ -437,7 +442,7 @@ async function exportXlsx(share){
   var exRows=[["Code scanné","EAN","Réf. produit","Réf. fournisseur","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.ean||"",x.ref||"",x.sref||"",x.qty,x.note||""];}));
   if(S.extras.length){var ws3=XLSX.utils.aoa_to_sheet([["Code scanné","EAN","Réf. produit","Réf. fournisseur","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.ean||"",x.ref||"",x.sref||"",x.qty,x.note||""];})));ws3["!cols"]=[{wch:18},{wch:16},{wch:18},{wch:18},{wch:10},{wch:40}];XLSX.utils.book_append_sheet(wb,ws3,"Hors liste");}
   var impRows=[["Référence #","Quantité"]];
-  S.products.forEach(function(p,i){if(counted(i))impRows.push([p.ref||p.ean,S.counts[i]]);});
+  S.products.forEach(function(p,i){impRows.push([p.ref||p.ean,counted(i)?S.counts[i]:0]);});
   var ws4=XLSX.utils.aoa_to_sheet(impRows);ws4["!cols"]=[{wch:22},{wch:10}];XLSX.utils.book_append_sheet(wb,ws4,"À importer");
   var buf=XLSX.write(wb,{type:"array",bookType:"xlsx"});
   var base=baseName(),name=base+" - inventaire.xlsx";
@@ -681,6 +686,29 @@ function initLock(){
     location.reload();
   });
 }
+/* ---------- bouton retour du téléphone ---------- */
+var guard={armed:false,leaving:false};
+function armGuard(){if(guard.armed)return;guard.armed=true;try{history.pushState({inv:1},"");}catch(e){guard.armed=false;}}
+["pointerdown","touchstart","keydown"].forEach(function(ev){document.addEventListener(ev,armGuard,{passive:true});});
+function handleBack(){
+  var dlg=$("#exitdlg");
+  if(!dlg.hidden){dlg.hidden=true;return;}
+  if(!locked){
+    if(UI.pending){UI.pending=null;render();return;}
+    if(UI.cur!==null&&UI.cur!==undefined){UI.cur=null;UI.cool=Date.now()+1200;render();return;}
+    if(UI.unk){UI.unk=null;UI.cool=Date.now()+1800;render();return;}
+    if(UI.tab!=="scan"){UI.tab="scan";render();return;}
+  }
+  dlg.hidden=false;try{$("#exit-stay").focus();}catch(e){}
+}
+window.addEventListener("popstate",function(){
+  if(guard.leaving){try{history.back();}catch(e){}return;}
+  if(!guard.armed)return;
+  try{history.pushState({inv:1},"");}catch(e){}
+  handleBack();
+});
+$("#exit-stay").addEventListener("click",function(){$("#exitdlg").hidden=true;});
+$("#exit-go").addEventListener("click",function(){$("#exitdlg").hidden=true;guard.leaving=true;try{history.back();}catch(e){}try{window.close();}catch(e){}});
 initLock();
 
 })();
