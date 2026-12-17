@@ -1,4 +1,4 @@
-const VERSION = "inventaire-v3";
+const VERSION = "inventaire-v7";
 const FILES = [
   "./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png",
   "vendor/xlsx.full.min.js", "vendor/zxing.min.js",

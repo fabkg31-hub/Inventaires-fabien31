@@ -175,10 +175,10 @@ function skipUnknown(){
 
 /* ---------- live camera ---------- */
 var locked=true;
-var CAM={last:null,n:0,miss:0,stream:null,starting:false,timer:null,busy:false,det:null,zx:null,canvas:null,ocr:null,torchOn:false};
+var CAM={pending:false,last:null,n:0,miss:0,stream:null,starting:false,timer:null,busy:false,det:null,zx:null,canvas:null,ocr:null,torchOn:false};
 function setCamMsg(t){var m=$("#cammsg");if(m)m.textContent=t;}
 function wantStream(){return UI.tab==="scan"&&S.products.length>0&&!locked&&!document.hidden;}
-function scanning(){return wantStream()&&UI.cur==null&&!UI.unk&&!UI.search;}
+function scanning(){return wantStream()&&UI.cur==null&&!UI.unk&&!UI.search&&!UI.ocrPick;}
 function syncCam(){
   var w=$("#camwrap");if(!w)return;
   w.hidden=!scanning();
@@ -210,7 +210,7 @@ async function startCam(){
   CAM.starting=false;
 }
 function stopCam(){
-  clearTimeout(CAM.timer);
+  clearTimeout(CAM.timer);CAM.pending=false;
   if(CAM.stream){CAM.stream.getTracks().forEach(function(t){t.stop();});CAM.stream=null;var v=$("#cam");if(v)v.srcObject=null;}
   CAM.torchOn=false;
 }
@@ -218,7 +218,13 @@ async function toggleTorch(){
   if(!CAM.stream)return;
   try{CAM.torchOn=!CAM.torchOn;await CAM.stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:CAM.torchOn}]});}catch(e){CAM.torchOn=false;toast("Lampe non disponible");}
 }
-function loop(){clearTimeout(CAM.timer);CAM.timer=setTimeout(tick,130);}
+function loop(){
+  if(CAM.pending)return;CAM.pending=true;
+  var v=$("#cam"),done=false;
+  function go(){if(done)return;done=true;CAM.pending=false;clearTimeout(CAM.timer);tick();}
+  if(v&&v.requestVideoFrameCallback){try{v.requestVideoFrameCallback(go);}catch(e){}}
+  CAM.timer=setTimeout(go,v&&v.requestVideoFrameCallback?250:40);
+}
 async function tick(){
   if(!CAM.stream)return;
   if(!scanning()||CAM.busy||Date.now()<(UI.cool||0)){loop();return;}
@@ -229,8 +235,8 @@ async function tick(){
     if(code&&validCode(code)){
       if(code===CAM.last)CAM.n++;else{CAM.last=code;CAM.n=1;}
       CAM.miss=0;
-      if(CAM.n>=3&&scanning()){CAM.last=null;CAM.n=0;CAM.busy=false;onCode(code);loop();return;}
-      setCamMsg("Lecture… "+CAM.n+"/3");
+      if(CAM.n>=2&&scanning()){CAM.last=null;CAM.n=0;CAM.busy=false;onCode(code);loop();return;}
+      setCamMsg("Lecture… "+CAM.n+"/2");
     }else if(++CAM.miss>6){CAM.last=null;CAM.n=0;CAM.miss=0;setCamMsg("Vise le code-barres");}
   }catch(e){}
   CAM.busy=false;loop();
@@ -242,7 +248,7 @@ function validCode(c){
     for(var i=a.length-1,k=0;i>=0;i--,k++)sum+=a[i]*(k%2===0?3:1);
     return (10-sum%10)%10===chk;
   }
-  return d.length>=4;
+  return lookup(d)>=0;
 }
 function loadScript(src){return new Promise(function(res,rej){var s=document.createElement("script");s.src=src;s.onload=res;s.onerror=rej;document.head.appendChild(s);});}
 async function detectFrame(v){
@@ -271,6 +277,14 @@ function onCode(code){
   try{if(navigator.vibrate)navigator.vibrate(60);}catch(e){}
   beep();submitCode(code);
 }
+function processLine(text){
+  var toks=text.split(/[\s,;:|()\[\]]+/).map(function(t){return t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g,"");}).filter(function(t){return t.length>=3;});
+  var cand=[text].concat(toks);
+  for(var q=0;q+1<toks.length;q++)cand.push(toks[q]+toks[q+1]);
+  for(var k=0;k<cand.length;k++){var vs=variants(cand[k]);for(var j=0;j<vs.length;j++){if(lookup(vs[j])>=0){onCode(vs[j]);return;}}}
+  var wd=toks.filter(function(t){return /\d/.test(t);}).sort(function(a,b){return b.length-a.length;});
+  UI.cur=null;UI.search={q:wd[0]||text};render();focusSearch();
+}
 function variants(t){var o=[t,t.replace(/O/g,"0"),t.replace(/0/g,"O"),t.replace(/[Il]/g,"1")],r=[];o.forEach(function(x){if(r.indexOf(x)<0)r.push(x);});return r;}
 async function ocrRead(){
   var v=$("#cam");
@@ -286,11 +300,13 @@ async function ocrRead(){
       await CAM.ocr.setParameters({tessedit_char_whitelist:"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./"});
     }
     var r=await CAM.ocr.recognize(c);
-    var toks=(r.data.text||"").split(/[\s,;:|()\[\]]+/).map(function(t){return t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g,"");}).filter(function(t){return t.length>=4;});
-    var cand=toks.slice();for(var q2=0;q2+1<toks.length;q2++)cand.push(toks[q2]+toks[q2+1]);
-    for(var k=0;k<cand.length;k++){var vs=variants(cand[k]);for(var j=0;j<vs.length;j++){if(lookup(vs[j])>=0){CAM.busy=false;onCode(vs[j]);return;}}}
-    if(toks.length){var best=toks.slice().sort(function(a,b){return b.length-a.length;})[0];CAM.busy=false;UI.cur=null;UI.search={q:best};render();focusSearch();return;}
-    toast("Rien de lisible, rapproche-toi de l'étiquette");
+    var lines=(r.data.text||"").split(/\n+/).map(function(l){return l.trim();}).filter(function(l){return /\d/.test(l)&&/[A-Za-z0-9]{3,}/.test(l.replace(/[\s\-_.\/]/g,""));});
+    CAM.busy=false;
+    if(!lines.length){toast("Rien de lisible, rapproche-toi de l'étiquette");setCamMsg("Vise le code-barres");return;}
+    var mode=S.ocrMode||"first";
+    if(lines.length>1&&mode==="ask"){UI.ocrPick={lines:lines};render();return;}
+    processLine(mode==="second"&&lines.length>1?lines[1]:lines[0]);
+    return;
   }catch(e){toast("Lecture impossible");}
   CAM.busy=false;setCamMsg("Vise le code-barres");
 }
@@ -396,7 +412,7 @@ async function exportXlsx(share){
   P.unk.forEach(function(u){pr.push(["Hors liste","",u.code,u.note||"","",u.qty,""]);});
   var ws2=XLSX.utils.aoa_to_sheet(pr);ws2["!cols"]=[{wch:14},{wch:16},{wch:15},{wch:44},{wch:16},{wch:16},{wch:8}];
   XLSX.utils.book_append_sheet(wb,ws2,"À vérifier");
-  if(S.extras.length){var ws3=XLSX.utils.aoa_to_sheet([["Code","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.qty,x.note||""];})));ws3["!cols"]=[{wch:20},{wch:10},{wch:40}];XLSX.utils.book_append_sheet(wb,ws3,"Hors liste");}
+  if(S.extras.length){var ws3=XLSX.utils.aoa_to_sheet([["Code scanné","EAN","Réf. produit","Réf. fournisseur","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.ean||"",x.ref||"",x.sref||"",x.qty,x.note||""];})));ws3["!cols"]=[{wch:18},{wch:16},{wch:18},{wch:18},{wch:10},{wch:40}];XLSX.utils.book_append_sheet(wb,ws3,"Hors liste");}
   var buf=XLSX.write(wb,{type:"array",bookType:"xlsx"});
   var name="inventaire-"+new Date().toISOString().slice(0,10)+".xlsx";
   var type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -424,22 +440,30 @@ function focusSearch(){setTimeout(function(){var e=$("#sq");if(e){e.focus();var 
 function addExtra(){
   var el=$("#qty"),n=parseInt(el.value,10);
   if(isNaN(n)||n<0){toast("Entre une quantité (0 ou plus)");el.focus();return;}
-  var u=UI.unk,note=($("#xnote").value||"").trim(),x=null;
+  var u=UI.unk,x=null,g=function(id){return ($(id).value||"").trim();},f={ean:g("#xean"),ref:g("#xref"),sref:g("#xsref"),note:g("#xnote")};
   S.extras.forEach(function(e){if(e.code===u.code)x=e;});
-  if(x){x.qty+=n;if(note)x.note=note;}else{x={code:u.code,qty:n,note:note};S.extras.push(x);}
+  if(x){x.qty+=n;x.ean=f.ean;x.ref=f.ref;x.sref=f.sref;x.note=f.note;}else{x={code:u.code,qty:n,ean:f.ean,ref:f.ref,sref:f.sref,note:f.note};S.extras.push(x);}
   S.ended=false;UI.unk=null;UI.cool=Date.now()+1800;save();render();
   toast("Hors liste : "+x.code+" (total "+x.qty+")");
 }
+function xmeta(x){
+  var a=[];if(x.ean)a.push("EAN "+x.ean);if(x.ref)a.push("Réf. "+x.ref);if(x.sref)a.push("Fourn. "+x.sref);if(x.note)a.push(x.note);
+  return a.length?'<div class="meta">'+esc(a.join(" · "))+'</div>':'';
+}
 function extrasHtml(){
   if(!S.extras.length)return '';
-  return '<div class="card"><h2>Hors liste ('+S.extras.length+')</h2><div class="list">'+S.extras.map(function(x,k){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(x.code)+'</div>'+(x.note?'<div class="meta">'+esc(x.note)+'</div>':'')+'</div><input type="text" inputmode="numeric" pattern="[0-9]*" class="xedit" data-k="'+k+'" value="'+x.qty+'" aria-label="Quantité du code '+esc(x.code)+'" style="width:72px;text-align:center;padding:8px"><button class="small danger" data-act="xdel" data-k="'+k+'">Effacer</button></div>';}).join('')+'</div></div>';
+  return '<div class="card"><h2>Hors liste ('+S.extras.length+')</h2><div class="list">'+S.extras.map(function(x,k){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(x.code)+'</div>'+xmeta(x)+'</div><input type="text" inputmode="numeric" pattern="[0-9]*" class="xedit" data-k="'+k+'" value="'+x.qty+'" aria-label="Quantité du code '+esc(x.code)+'" style="width:72px;text-align:center;padding:8px"><button class="small danger" data-act="xdel" data-k="'+k+'">Effacer</button></div>';}).join('')+'</div></div>';
 }
 /* ---------- views ---------- */
 function vScan(){
   if(!S.products.length)return '<div class="card"><h2>Pas encore de liste</h2><p>Importe ton fichier Excel dans l\'onglet Liste, ou charge les produits d\'exemple pour essayer.</p><div class="row"><button class="primary" data-act="goto-data">Aller à la liste</button><button data-act="sample">Essayer avec un exemple</button></div></div>';
   var h='';
-  if(UI.cur==null&&!UI.unk&&!UI.search){
+  if(UI.ocrPick){
+    h+='<div class="card"><h2>Quelle ligne utiliser ?</h2><p class="meta">Plusieurs lignes de référence ont été lues sur l\'étiquette.</p><div class="list">'+UI.ocrPick.lines.map(function(l,k){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(l)+'</div></div><button class="primary small" data-act="oline" data-k="'+k+'">Utiliser</button></div>';}).join('')+'</div><div class="row" style="margin-top:10px"><button data-act="ocancel">Annuler</button></div></div>';
+  }
+  if(UI.cur==null&&!UI.unk&&!UI.search&&!UI.ocrPick){
     h+='<div class="card"><div class="row"><button class="primary grow" data-act="ocr">Photo : lire la référence</button><button class="grow" data-act="search">Rechercher</button></div>'
+      +'<label for="ocrmode" style="margin-top:8px">Ligne de référence à lire sur l\'étiquette</label><select id="ocrmode"><option value="first"'+((S.ocrMode||"first")==="first"?' selected':'')+'>La première ligne</option><option value="second"'+(S.ocrMode==="second"?' selected':'')+'>La deuxième ligne</option><option value="ask"'+(S.ocrMode==="ask"?' selected':'')+'>Je choisis à chaque fois</option></select>'
       +'<p class="meta">Quand le code-barres ne passe pas : photo de la référence imprimée, ou recherche par code, référence, réf. fournisseur ou nom.</p>'
       +'<label for="code" style="margin-top:8px">Ou tape le code / scanne à la douchette</label><form id="scan-form" class="row"><input id="code" type="text" inputmode="text" autocomplete="off" autocapitalize="off" placeholder="EAN ou référence, puis Entrée" class="grow"><button class="primary" type="submit">OK</button></form>'
       +(UI.scanMsg?'<div class="banner warn">'+esc(UI.scanMsg)+'</div>':'')+'</div>';
@@ -454,10 +478,16 @@ function vScan(){
   }
   if(UI.unk&&UI.unk.extra){
     var u2=UI.unk,dup=null;S.extras.forEach(function(e){if(e.code===u2.code)dup=e;});
+    var d0=dup||{},isNum=/^\d{6,}$/.test(u2.code.replace(/\s/g,""));
+    var vEan=d0.ean!==undefined?d0.ean:(isNum?u2.code:""),vRef=d0.ref!==undefined?d0.ref:(isNum?"":u2.code);
     h+='<div class="card"><div class="banner bad">Code « '+esc(u2.code)+' » hors liste</div>'
       +(dup?'<div class="banner warn">Déjà ajouté hors liste : quantité actuelle '+dup.qty+'</div>':'')
       +'<form id="extra-form"><label for="qty">Quantité trouvée (s\'ajoute au total)</label><input id="qty" class="bigqty" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" style="width:100%;border:1.5px solid var(--accent);border-radius:8px;background:var(--bg)">'
-      +'<label for="xnote" style="margin-top:10px">Note : nom du produit, remarque… (facultatif)</label><input id="xnote" type="text" autocomplete="off" value="'+esc(dup&&dup.note||"")+'">'
+      +'<div class="map" style="margin-top:10px">'
+      +'<div><label for="xean">EAN</label><input id="xean" type="text" inputmode="numeric" autocomplete="off" value="'+esc(vEan)+'"></div>'
+      +'<div><label for="xref">Référence produit</label><input id="xref" type="text" autocomplete="off" autocapitalize="off" value="'+esc(vRef)+'"></div>'
+      +'<div><label for="xsref">Réf. fournisseur</label><input id="xsref" type="text" autocomplete="off" autocapitalize="off" value="'+esc(d0.sref||"")+'"></div>'
+      +'<div><label for="xnote">Nom / note</label><input id="xnote" type="text" autocomplete="off" value="'+esc(d0.note||"")+'"></div></div>'
       +'<div class="row" style="margin-top:10px"><button class="primary grow" type="submit">Ajouter hors liste</button><button type="button" data-act="xback">Retour</button></div></form></div>';
   }else if(UI.unk||UI.search){
     var T=UI.unk||UI.search,res=matchProducts(T.q);
@@ -490,7 +520,7 @@ function vEnd(){
     +'<div class="row" style="margin-top:12px"><button class="primary grow" data-act="export">Exporter en Excel</button><button data-act="share">Partager (Drive…)</button><button data-act="reopen">Reprendre</button></div></div>';
   if(P.ec.length)h+='<div class="card"><h2>Écarts avec PrestaShop</h2><div class="list">'+P.ec.map(function(x){var p=S.products[x.i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+' · PrestaShop '+p.stock+' · compté '+S.counts[x.i]+'</div></div><span class="pill '+(x.d<0?'bad':'warn')+'">'+(x.d>0?'+':'')+x.d+'</span></div>';}).join('')+'</div></div>';
   if(P.ns.length)h+='<div class="card"><h2>Jamais scannés</h2><div class="list">'+P.ns.map(function(x){var p=S.products[x.i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+'</div></div><span class="pill warn">stock '+p.stock+'</span></div>';}).join('')+'</div></div>';
-  if(P.unk.length)h+='<div class="card"><h2>Hors liste</h2><div class="list">'+P.unk.map(function(u){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(u.code)+'</div>'+(u.note?'<div class="meta">'+esc(u.note)+'</div>':'')+'</div><span class="pill bad">qté '+u.qty+'</span></div>';}).join('')+'</div></div>';
+  if(P.unk.length)h+='<div class="card"><h2>Hors liste</h2><div class="list">'+P.unk.map(function(u){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(u.code)+'</div>'+xmeta(u)+'</div><span class="pill bad">qté '+u.qty+'</span></div>';}).join('')+'</div></div>';
   if(!P.ec.length&&!P.ns.length&&!P.unk.length)h+='<div class="banner ok">Aucun problème : le comptage correspond au stock PrestaShop.</div>';
   return h;
 }
@@ -538,6 +568,8 @@ document.addEventListener("click",function(e){
   else if(a==="assoc"){associate(i);}
   else if(a==="pick"){UI.search=null;UI.cur=i;render();focusQty();}
   else if(a==="search"){UI.search={q:""};render();focusSearch();}
+  else if(a==="oline"){var L=UI.ocrPick.lines[k];UI.ocrPick=null;processLine(L);}
+  else if(a==="ocancel"){UI.ocrPick=null;UI.cool=Date.now()+1200;render();}
   else if(a==="sclose"){UI.search=null;UI.cool=Date.now()+1200;render();}
   else if(a==="xnew"){UI.unk.extra=true;render();focusQty();}
   else if(a==="xback"){UI.unk.extra=false;render();focusSearch();}
@@ -566,6 +598,7 @@ document.addEventListener("submit",function(e){
 document.addEventListener("change",function(e){
   var t=e.target;
   if(t.id==="file")onFile(e);
+  else if(t.id==="ocrmode"){S.ocrMode=t.value;save();}
   else if(t.classList&&t.classList.contains("xedit")){var kx=parseInt(t.dataset.k,10),nx=parseInt(t.value,10);if(isNaN(nx)||nx<0){t.value=S.extras[kx].qty;toast("Quantité invalide");return;}S.extras[kx].qty=nx;save();toast("Quantité corrigée : "+nx);}
   else if(t.classList&&t.classList.contains("edit")){
     var i=parseInt(t.dataset.i,10),n=parseInt(t.value,10);
