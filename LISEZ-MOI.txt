@@ -1,0 +1,11 @@
+INVENTAIRE SCAN - mise en ligne
+
+1. Dépose tout le contenu de ce dossier dans un sous-dossier de ton site, par exemple
+   https://promoled.fr/inventaire/   (l'adresse doit être en https, sinon la caméra ne marche pas).
+2. Sur le téléphone Android, ouvre cette adresse dans Chrome, une fois, avec du wifi.
+   Attends 1 minute que tout se télécharge (environ 12 Mo), puis menu Chrome > "Installer l'application".
+3. Au premier lancement : choisis un mot de passe, accepte la caméra.
+4. Ensuite l'appli marche sans connexion, y compris la lecture de la référence.
+
+Mise à jour : remplace les fichiers sur le site, puis ouvre l'appli avec du wifi (elle se met à jour à l'ouverture suivante).
+Le mot de passe protège l'ouverture de l'appli sur le téléphone. Les données restent dans le téléphone.
