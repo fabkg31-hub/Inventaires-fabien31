@@ -86,6 +86,7 @@ body{margin:0;padding-top:env(safe-area-inset-top,0px)}
 <div id="lock" class="lock"><form id="lock-form"><h1>Inventaire scan</h1><p id="lock-help" class="meta"></p>
 <input id="lock-pw" type="password" autocomplete="current-password" placeholder="Mot de passe" aria-label="Mot de passe">
 <input id="lock-pw2" type="password" autocomplete="new-password" placeholder="Confirme le mot de passe" aria-label="Confirme le mot de passe" hidden>
+<label class="row" style="color:var(--fg);font-size:.9rem"><input id="lock-keep" type="checkbox" checked> Rester connecté sur ce téléphone</label>
 <button id="lock-go" class="primary" type="submit">Ouvrir</button>
 <p id="lock-err" class="meta" role="alert"></p>
 <button id="lock-reset" type="button" class="small">Mot de passe oublié</button></form></div>
@@ -174,7 +175,7 @@ function skipUnknown(){
 
 /* ---------- live camera ---------- */
 var locked=true;
-var CAM={stream:null,starting:false,timer:null,busy:false,det:null,zx:null,canvas:null,ocr:null,torchOn:false};
+var CAM={last:null,n:0,miss:0,stream:null,starting:false,timer:null,busy:false,det:null,zx:null,canvas:null,ocr:null,torchOn:false};
 function setCamMsg(t){var m=$("#cammsg");if(m)m.textContent=t;}
 function wantStream(){return UI.tab==="scan"&&S.products.length>0&&!locked&&!document.hidden;}
 function scanning(){return wantStream()&&UI.cur==null&&!UI.unk;}
@@ -222,14 +223,31 @@ async function tick(){
   if(!scanning()||CAM.busy||Date.now()<(UI.cool||0)){loop();return;}
   var v=$("#cam");if(!v||v.readyState<2||!v.videoWidth){loop();return;}
   CAM.busy=true;
-  try{var code=await detectFrame(v);if(code&&scanning()){CAM.busy=false;onCode(code);loop();return;}}catch(e){}
+  try{
+    var code=await detectFrame(v);
+    if(code&&validCode(code)){
+      if(code===CAM.last)CAM.n++;else{CAM.last=code;CAM.n=1;}
+      CAM.miss=0;
+      if(CAM.n>=3&&scanning()){CAM.last=null;CAM.n=0;CAM.busy=false;onCode(code);loop();return;}
+      setCamMsg("Lecture… "+CAM.n+"/3");
+    }else if(++CAM.miss>6){CAM.last=null;CAM.n=0;CAM.miss=0;setCamMsg("Vise le code-barres");}
+  }catch(e){}
   CAM.busy=false;loop();
+}
+function validCode(c){
+  var d=String(c).trim();
+  if(/^\d+$/.test(d)&&(d.length===8||d.length===12||d.length===13||d.length===14)){
+    var a=d.split("").map(Number),chk=a.pop(),sum=0;
+    for(var i=a.length-1,k=0;i>=0;i--,k++)sum+=a[i]*(k%2===0?3:1);
+    return (10-sum%10)%10===chk;
+  }
+  return d.length>=4;
 }
 function loadScript(src){return new Promise(function(res,rej){var s=document.createElement("script");s.src=src;s.onload=res;s.onerror=rej;document.head.appendChild(s);});}
 async function detectFrame(v){
   if("BarcodeDetector" in window){
     if(!CAM.det){
-      var f=["ean_13","ean_8","upc_a","upc_e","code_128","code_39","itf"];
+      var f=["ean_13","ean_8","upc_a","upc_e","code_128","code_39"];
       try{var sup=await BarcodeDetector.getSupportedFormats();f=f.filter(function(x){return sup.indexOf(x)>=0;});}catch(e){}
       CAM.det=new BarcodeDetector({formats:f});
     }
@@ -461,6 +479,7 @@ function vData(){
   }
   h+='<div class="card"><h2>Outils</h2><div class="row"><button data-act="sample">Charger des produits d\'exemple</button>';
   h+=UI.confirmClear?'<button class="danger" data-act="clear-yes">Oui, tout effacer</button><button data-act="clear-no">Non</button>':'<button class="danger" data-act="clear">Effacer le comptage</button>';
+  h+='</div><div class="row" style="margin-top:8px"><button data-act="lockapp">Verrouiller l\'appli</button>';
   h+='</div><p class="meta">Les données restent dans ce téléphone, dans ce navigateur.</p></div>';
   return h;
 }
@@ -489,6 +508,7 @@ document.addEventListener("click",function(e){
   else if(a==="export"){exportXlsx(false);}
   else if(a==="share"){exportXlsx(true);}
   else if(a==="ocr"){ocrRead();}
+  else if(a==="lockapp"){try{localStorage.removeItem(SESKEY);}catch(e){}location.reload();}
   else if(a==="torch"){toggleTorch();}
   else if(a==="apply"){applyImport();}
   else if(a==="cancel-import"){UI.pending=null;render();}
@@ -517,7 +537,9 @@ document.addEventListener("input",function(e){
 });
 
 /* ---------- verrou ---------- */
-var PWKEY="inventaire-pw-v1";
+var PWKEY="inventaire-pw-v1",SESKEY="inventaire-session-v1";
+function sessionOk(){try{var o=JSON.parse(localStorage.getItem(SESKEY)||"null");return !!(o&&o.until>Date.now());}catch(e){return false;}}
+function remember(){try{if($("#lock-keep").checked)localStorage.setItem(SESKEY,JSON.stringify({until:Date.now()+90*86400000}));else localStorage.removeItem(SESKEY);}catch(e){}}
 function getRec(){try{return JSON.parse(localStorage.getItem(PWKEY)||"null");}catch(e){return null;}}
 async function hashPw(pw,salt){
   var d=new TextEncoder().encode(salt+":"+pw),h=await crypto.subtle.digest("SHA-256",d);
@@ -525,7 +547,8 @@ async function hashPw(pw,salt){
 }
 function unlock(){locked=false;$("#lock").hidden=true;$("#lock-pw").value="";$("#lock-pw2").value="";load();reindex();render();try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}catch(e){}}
 function initLock(){
-  if("serviceWorker" in navigator){try{navigator.serviceWorker.register("sw.js");}catch(e){}}
+  if("serviceWorker" in navigator){try{var hadCtl=!!navigator.serviceWorker.controller;navigator.serviceWorker.addEventListener("controllerchange",function(){if(hadCtl&&!CAM.busy)location.reload();});navigator.serviceWorker.register("sw.js");}catch(e){}}
+  if(getRec()&&sessionOk()){unlock();return;}
   var f=$("#lock-form"),pw=$("#lock-pw"),pw2=$("#lock-pw2"),err=$("#lock-err"),help=$("#lock-help"),go=$("#lock-go"),rs=$("#lock-reset"),armed=false;
   if(!getRec()){help.textContent="Première ouverture : choisis un mot de passe pour cet appareil.";pw2.hidden=false;pw.autocomplete="new-password";go.textContent="Créer le mot de passe";rs.hidden=true;}
   else help.textContent="Entre ton mot de passe pour ouvrir l'inventaire.";
@@ -539,13 +562,13 @@ function initLock(){
       if(pw.value!==pw2.value){err.textContent="Les deux mots de passe sont différents.";return;}
       var salt=String(Math.random()).slice(2)+Date.now();
       try{localStorage.setItem(PWKEY,JSON.stringify({salt:salt,h:await hashPw(pw.value,salt)}));}catch(x){err.textContent="Impossible d'enregistrer sur cet appareil.";return;}
-      unlock();
-    }else if(await hashPw(pw.value,rec.salt)===rec.h){unlock();}
+      remember();unlock();
+    }else if(await hashPw(pw.value,rec.salt)===rec.h){remember();unlock();}
     else{err.textContent="Mot de passe incorrect.";pw.select();}
   });
   rs.addEventListener("click",function(){
     if(!armed){armed=true;rs.textContent="Oui : tout effacer et recommencer";err.textContent="Cela efface le mot de passe, la liste et le comptage sur cet appareil.";return;}
-    try{localStorage.removeItem(PWKEY);localStorage.removeItem(KEY);localStorage.removeItem(MAPKEY);}catch(e){}
+    try{localStorage.removeItem(PWKEY);localStorage.removeItem(SESKEY);localStorage.removeItem(KEY);localStorage.removeItem(MAPKEY);}catch(e){}
     location.reload();
   });
 }

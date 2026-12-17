@@ -7,5 +7,5 @@ INVENTAIRE SCAN - mise en ligne
 3. Au premier lancement : choisis un mot de passe, accepte la caméra.
 4. Ensuite l'appli marche sans connexion, y compris la lecture de la référence.
 
-Mise à jour : remplace les fichiers sur le site, puis ouvre l'appli avec du wifi (elle se met à jour à l'ouverture suivante).
+Mise à jour : remplace les fichiers (sur GitHub : Add file > Upload files, mêmes noms), puis ouvre l appli avec du wifi : elle se recharge toute seule.
 Le mot de passe protège l'ouverture de l'appli sur le téléphone. Les données restent dans le téléphone.
