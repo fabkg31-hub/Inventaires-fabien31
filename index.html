@@ -107,16 +107,16 @@ body{margin:0;padding-top:env(safe-area-inset-top,0px)}
 (function(){
 "use strict";
 var KEY="inventaire-scan-v1";
-var S={products:[],counts:{},unknown:[],ended:false,fileName:""};
+var S={products:[],counts:{},unknown:[],extras:[],ended:false,fileName:""};
 var UI={tab:"scan",cur:null,unk:null,pending:null,doneQ:"",confirmClear:false,scanMsg:""};
 var idx={ean:{},ref:{}};
 
-function load(){try{var t=localStorage.getItem(KEY);if(t){var o=JSON.parse(t);if(o&&o.products)S=Object.assign(S,o);}}catch(e){}}
+function load(){try{var t=localStorage.getItem(KEY);if(t){var o=JSON.parse(t);if(o&&o.products)S=Object.assign(S,o);}S.extras=S.extras||[];}catch(e){}}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
 function norm(s){return String(s==null?"":s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim();}
 function eanKey(s){var d=String(s==null?"":s).replace(/\D/g,"");return d.replace(/^0+/,"");}
-function refKey(s){return norm(s).replace(/\s+/g,"");}
+function refKey(s){return norm(s).replace(/[^a-z0-9]/g,"");}
 function reindex(){
   idx={ean:{},ref:{},sref:{}};
   S.products.forEach(function(p,i){
@@ -163,7 +163,7 @@ function associate(i){
     var d=u.code.replace(/\s/g,"");
     if(!p.ean)p.ean=d;else{p.extra=p.extra||[];if(p.extra.indexOf(d)<0)p.extra.push(d);}
   }
-  S.unknown=S.unknown.filter(function(x){return x.code!==u.code;});
+  S.unknown=S.unknown.filter(function(x){return x.code!==u.code;});S.extras=S.extras.filter(function(x){return x.code!==u.code;});
   UI.unk=null;UI.cur=i;reindex();save();render();focusQty();
   toast(isNum?"Code-barres associé au produit":"Produit trouvé");
 }
@@ -178,10 +178,11 @@ var locked=true;
 var CAM={last:null,n:0,miss:0,stream:null,starting:false,timer:null,busy:false,det:null,zx:null,canvas:null,ocr:null,torchOn:false};
 function setCamMsg(t){var m=$("#cammsg");if(m)m.textContent=t;}
 function wantStream(){return UI.tab==="scan"&&S.products.length>0&&!locked&&!document.hidden;}
-function scanning(){return wantStream()&&UI.cur==null&&!UI.unk;}
+function scanning(){return wantStream()&&UI.cur==null&&!UI.unk&&!UI.search;}
 function syncCam(){
   var w=$("#camwrap");if(!w)return;
   w.hidden=!scanning();
+  if(scanning()&&CAM.stream&&!CAM.busy){CAM.last=null;CAM.n=0;setCamMsg("Vise le code-barres");}
   if(wantStream())startCam();else stopCam();
 }
 function camErr(e){
@@ -270,6 +271,7 @@ function onCode(code){
   try{if(navigator.vibrate)navigator.vibrate(60);}catch(e){}
   beep();submitCode(code);
 }
+function variants(t){var o=[t,t.replace(/O/g,"0"),t.replace(/0/g,"O"),t.replace(/[Il]/g,"1")],r=[];o.forEach(function(x){if(r.indexOf(x)<0)r.push(x);});return r;}
 async function ocrRead(){
   var v=$("#cam");
   if(!CAM.stream||!v||v.readyState<2||!v.videoWidth){toast("Caméra non prête");return;}
@@ -285,8 +287,9 @@ async function ocrRead(){
     }
     var r=await CAM.ocr.recognize(c);
     var toks=(r.data.text||"").split(/[\s,;:|()\[\]]+/).map(function(t){return t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g,"");}).filter(function(t){return t.length>=4;});
-    for(var k=0;k<toks.length;k++){if(lookup(toks[k])>=0){CAM.busy=false;onCode(toks[k]);return;}}
-    if(toks.length){CAM.busy=false;UI.cur=null;UI.unk={code:toks[0],q:toks[0]};render();return;}
+    var cand=toks.slice();for(var q2=0;q2+1<toks.length;q2++)cand.push(toks[q2]+toks[q2+1]);
+    for(var k=0;k<cand.length;k++){var vs=variants(cand[k]);for(var j=0;j<vs.length;j++){if(lookup(vs[j])>=0){CAM.busy=false;onCode(vs[j]);return;}}}
+    if(toks.length){var best=toks.slice().sort(function(a,b){return b.length-a.length;})[0];CAM.busy=false;UI.cur=null;UI.search={q:best};render();focusSearch();return;}
     toast("Rien de lisible, rapproche-toi de l'étiquette");
   }catch(e){toast("Lecture impossible");}
   CAM.busy=false;setCamMsg("Vise le code-barres");
@@ -349,7 +352,7 @@ function applyImport(){
     var st=m.stock>=0?parseFloat(String(r[m.stock]).replace(",",".")):NaN;
     out.push({ref:ref,sref:sref,brand:brand,ean:ean,name:name||ref||ean,stock:isNaN(st)?null:st,extra:[]});
   });
-  S={products:out,counts:{},unknown:[],ended:false,fileName:P.file};
+  S={products:out,counts:{},unknown:[],extras:[],ended:false,fileName:P.file};
   UI.pending=null;UI.cur=null;UI.unk=null;reindex();save();UI.tab="scan";render();
   toast(out.length+" produits chargés");
 }
@@ -358,7 +361,7 @@ function loadSample(){
     ["SUS-ROT-45","3700000000037","Suspension rotin 45 cm E27",6],["SPOT-GU10-5","3700000000044","Spot LED GU10 5W 3000K (lot de 4)",40],
     ["RUB-LED-5M","3700000000051","Ruban LED 5 m 24V 4000K",22],["DRV-24-60","3700000000068","Alimentation LED 24V 60W",11],
     ["PLAF-60","3700000000075","Plafonnier LED rond 60 cm",5],["CAB-3M-BLC","","Câble textile 3 m blanc",18]];
-  S={products:d.map(function(x){return{ref:x[0],sref:"F-"+x[0],ean:x[1],name:x[2],stock:x[3],extra:[]};}),counts:{},unknown:[],ended:false,fileName:"Exemple (8 produits)"};
+  S={products:d.map(function(x){return{ref:x[0],sref:"F-"+x[0],ean:x[1],name:x[2],stock:x[3],extra:[]};}),counts:{},unknown:[],extras:[],ended:false,fileName:"Exemple (8 produits)"};
   UI.cur=null;UI.unk=null;reindex();save();UI.tab="scan";render();toast("Produits d'exemple chargés");
 }
 
@@ -379,7 +382,7 @@ function problems(){
     else if(st>0)ns.push({i:i});
   });
   ec.sort(function(a,b){return Math.abs(b.d)-Math.abs(a.d);});
-  return{ec:ec,ns:ns,unk:S.unknown};
+  return{ec:ec,ns:ns,unk:S.extras};
 }
 async function exportXlsx(share){
   var head=["Référence","Réf. fournisseur","EAN","EAN ajouté(s)","Nom","Marque","Stock PrestaShop","Quantité comptée","Écart","Statut"];
@@ -390,9 +393,10 @@ async function exportXlsx(share){
   var P=problems(),pr=[["Type","Référence","EAN","Nom","Stock PrestaShop","Quantité comptée","Écart"]];
   P.ec.forEach(function(x){var p=S.products[x.i];pr.push(["Écart",p.ref,p.ean,p.name,p.stock,S.counts[x.i],x.d]);});
   P.ns.forEach(function(x){var p=S.products[x.i];pr.push(["Non scanné",p.ref,p.ean,p.name,p.stock,0,-p.stock]);});
-  P.unk.forEach(function(u){pr.push(["Code inconnu","",u.code,"","","",""]);});
+  P.unk.forEach(function(u){pr.push(["Hors liste","",u.code,u.note||"","",u.qty,""]);});
   var ws2=XLSX.utils.aoa_to_sheet(pr);ws2["!cols"]=[{wch:14},{wch:16},{wch:15},{wch:44},{wch:16},{wch:16},{wch:8}];
   XLSX.utils.book_append_sheet(wb,ws2,"À vérifier");
+  if(S.extras.length){var ws3=XLSX.utils.aoa_to_sheet([["Code","Quantité","Note"]].concat(S.extras.map(function(x){return [x.code,x.qty,x.note||""];})));ws3["!cols"]=[{wch:20},{wch:10},{wch:40}];XLSX.utils.book_append_sheet(wb,ws3,"Hors liste");}
   var buf=XLSX.write(wb,{type:"array",bookType:"xlsx"});
   var name="inventaire-"+new Date().toISOString().slice(0,10)+".xlsx";
   var type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -406,13 +410,37 @@ async function exportXlsx(share){
   setTimeout(function(){URL.revokeObjectURL(u);el.remove();},3000);toast("Fichier téléchargé : "+name);
 }
 
+function matchProducts(q){
+  var words=norm(q).split(/\s+/).filter(Boolean);if(!words.length)return [];
+  var out=[];
+  for(var i=0;i<S.products.length&&out.length<8;i++){
+    var p=S.products[i],hay=norm([p.ref,p.sref,p.ean,(p.extra||[]).join(" "),p.name,p.brand].join(" ")),hs=hay.replace(/[^a-z0-9]/g,"");
+    var ok=words.every(function(w){return hay.indexOf(w)>=0||hs.indexOf(w.replace(/[^a-z0-9]/g,""))>=0;});
+    if(ok)out.push(i);
+  }
+  return out;
+}
+function focusSearch(){setTimeout(function(){var e=$("#sq");if(e){e.focus();var l=e.value.length;e.setSelectionRange(l,l);}},40);}
+function addExtra(){
+  var el=$("#qty"),n=parseInt(el.value,10);
+  if(isNaN(n)||n<0){toast("Entre une quantité (0 ou plus)");el.focus();return;}
+  var u=UI.unk,note=($("#xnote").value||"").trim(),x=null;
+  S.extras.forEach(function(e){if(e.code===u.code)x=e;});
+  if(x){x.qty+=n;if(note)x.note=note;}else{x={code:u.code,qty:n,note:note};S.extras.push(x);}
+  S.ended=false;UI.unk=null;UI.cool=Date.now()+1800;save();render();
+  toast("Hors liste : "+x.code+" (total "+x.qty+")");
+}
+function extrasHtml(){
+  if(!S.extras.length)return '';
+  return '<div class="card"><h2>Hors liste ('+S.extras.length+')</h2><div class="list">'+S.extras.map(function(x,k){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(x.code)+'</div>'+(x.note?'<div class="meta">'+esc(x.note)+'</div>':'')+'</div><input type="text" inputmode="numeric" pattern="[0-9]*" class="xedit" data-k="'+k+'" value="'+x.qty+'" aria-label="Quantité du code '+esc(x.code)+'" style="width:72px;text-align:center;padding:8px"><button class="small danger" data-act="xdel" data-k="'+k+'">Effacer</button></div>';}).join('')+'</div></div>';
+}
 /* ---------- views ---------- */
 function vScan(){
   if(!S.products.length)return '<div class="card"><h2>Pas encore de liste</h2><p>Importe ton fichier Excel dans l\'onglet Liste, ou charge les produits d\'exemple pour essayer.</p><div class="row"><button class="primary" data-act="goto-data">Aller à la liste</button><button data-act="sample">Essayer avec un exemple</button></div></div>';
   var h='';
-  if(UI.cur==null&&!UI.unk){
-    h+='<div class="card"><button class="primary" style="width:100%" data-act="ocr">Lire la référence (photo)</button>'
-      +'<p class="meta">À utiliser quand le code-barres ne passe pas : l\'appli lit la référence imprimée.</p>'
+  if(UI.cur==null&&!UI.unk&&!UI.search){
+    h+='<div class="card"><div class="row"><button class="primary grow" data-act="ocr">Photo : lire la référence</button><button class="grow" data-act="search">Rechercher</button></div>'
+      +'<p class="meta">Quand le code-barres ne passe pas : photo de la référence imprimée, ou recherche par code, référence, réf. fournisseur ou nom.</p>'
       +'<label for="code" style="margin-top:8px">Ou tape le code / scanne à la douchette</label><form id="scan-form" class="row"><input id="code" type="text" inputmode="text" autocomplete="off" autocapitalize="off" placeholder="EAN ou référence, puis Entrée" class="grow"><button class="primary" type="submit">OK</button></form>'
       +(UI.scanMsg?'<div class="banner warn">'+esc(UI.scanMsg)+'</div>':'')+'</div>';
   }
@@ -424,15 +452,22 @@ function vScan(){
       +'<form id="qty-form" style="margin-top:12px"><label for="qty">Quantité trouvée (s\'ajoute au total)</label><input id="qty" class="bigqty" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" style="width:100%;border:1.5px solid var(--accent);border-radius:8px;background:var(--bg)">'
       +'<div class="row" style="margin-top:10px"><button class="primary grow" type="submit">Valider</button><button type="button" data-act="cancel">Annuler</button></div></form></div>';
   }
-  if(UI.unk){
-    var u=UI.unk,q=norm(u.q),res=[];
-    if(q){S.products.forEach(function(p,i){if(res.length<8&&(norm(p.ref).indexOf(q)>=0||norm(p.name).indexOf(q)>=0||norm(p.sref).indexOf(q)>=0))res.push(i);});}
-    h+='<div class="card"><div class="banner bad">Code «&nbsp;'+esc(u.code)+'&nbsp;» pas dans la liste</div>'
-      +'<label for="unk-q">Cherche le produit par sa référence ou son nom</label><input id="unk-q" type="search" autocomplete="off" value="'+esc(u.q)+'" placeholder="Référence ou réf. fournisseur…">'
-      +'<div class="list" style="margin-top:8px">'+res.map(function(i){var p=S.products[i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+(p.sref?' · Fourn. '+esc(p.sref):'')+'</div></div><button class="primary small" data-act="assoc" data-i="'+i+'">Choisir</button></div>';}).join('')+'</div>'
-      +(q&&!res.length?'<p class="meta">Aucun produit trouvé.</p>':'')
-      +'<div class="row" style="margin-top:10px"><button data-act="skip">Mettre de côté</button></div>'
-      +'<p class="meta">Le code sera ajouté au produit choisi, et le prochain scan le reconnaîtra.</p></div>';
+  if(UI.unk&&UI.unk.extra){
+    var u2=UI.unk,dup=null;S.extras.forEach(function(e){if(e.code===u2.code)dup=e;});
+    h+='<div class="card"><div class="banner bad">Code « '+esc(u2.code)+' » hors liste</div>'
+      +(dup?'<div class="banner warn">Déjà ajouté hors liste : quantité actuelle '+dup.qty+'</div>':'')
+      +'<form id="extra-form"><label for="qty">Quantité trouvée (s\'ajoute au total)</label><input id="qty" class="bigqty" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" style="width:100%;border:1.5px solid var(--accent);border-radius:8px;background:var(--bg)">'
+      +'<label for="xnote" style="margin-top:10px">Note : nom du produit, remarque… (facultatif)</label><input id="xnote" type="text" autocomplete="off" value="'+esc(dup&&dup.note||"")+'">'
+      +'<div class="row" style="margin-top:10px"><button class="primary grow" type="submit">Ajouter hors liste</button><button type="button" data-act="xback">Retour</button></div></form></div>';
+  }else if(UI.unk||UI.search){
+    var T=UI.unk||UI.search,res=matchProducts(T.q);
+    h+='<div class="card">'+(UI.unk?'<div class="banner bad">Code « '+esc(UI.unk.code)+' » pas dans la liste</div>':'<h2>Rechercher un produit</h2>')
+      +'<label for="sq">EAN, référence, réf. fournisseur ou nom</label><input id="sq" type="search" autocomplete="off" autocapitalize="off" value="'+esc(T.q)+'" placeholder="Tape une partie du code ou du nom">'
+      +'<div class="list" style="margin-top:8px">'+res.map(function(i){var p=S.products[i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+(p.sref?' · Fourn. '+esc(p.sref):'')+(p.ean?' · EAN '+esc(p.ean):'')+'</div></div><button class="primary small" data-act="'+(UI.unk?'assoc':'pick')+'" data-i="'+i+'">Choisir</button></div>';}).join('')+'</div>'
+      +(T.q&&!res.length?'<p class="meta">Aucun produit trouvé.</p>':'')
+      +(UI.unk?'<div class="row" style="margin-top:10px"><button class="primary grow" data-act="xnew">Ajouter hors liste</button><button data-act="ignore">Ignorer</button></div><p class="meta">« Choisir » ajoute ce code-barres au produit : le prochain scan le reconnaîtra. « Ajouter hors liste » garde le code dans une liste à part.</p>'
+        :'<div class="row" style="margin-top:10px"><button data-act="sclose">Retour à la caméra</button></div>')
+      +'</div>';
   }
   return h;
 }
@@ -441,21 +476,21 @@ function vDone(){
   ids=ids.filter(function(i){var p=S.products[i];return p&&(!q||norm(p.ref).indexOf(q)>=0||norm(p.name).indexOf(q)>=0||norm(p.sref).indexOf(q)>=0||norm(p.brand).indexOf(q)>=0||String(p.ean).indexOf(q)>=0);});
   ids.sort(function(a,b){return S.products[a].name.localeCompare(S.products[b].name,"fr");});
   var h='<div class="card"><label for="done-q">Rechercher dans les produits comptés</label><input id="done-q" type="search" autocomplete="off" value="'+esc(UI.doneQ)+'"></div>';
-  if(!ids.length)return h+'<div class="card"><p>Rien de compté pour l\'instant.</p></div>';
+  if(!ids.length)return h+'<div class="card"><p>Rien de compté pour l\'instant.</p></div>'+extrasHtml();
   h+='<div class="card list">'+ids.map(function(i){var p=S.products[i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+(p.stock!=null?' · PrestaShop : '+p.stock:'')+'</div></div>'
     +'<input type="text" inputmode="numeric" pattern="[0-9]*" class="edit" data-i="'+i+'" value="'+S.counts[i]+'" aria-label="Quantité de '+esc(p.name)+'" style="width:72px;text-align:center;padding:8px">'
-    +'<button class="small danger" data-act="reset" data-i="'+i+'" aria-label="Retirer ce produit du comptage">Effacer</button></div>';}).join('')+'</div>';
+    +'<button class="small danger" data-act="reset" data-i="'+i+'" aria-label="Retirer ce produit du comptage">Effacer</button></div>';}).join('')+'</div>'+extrasHtml();
   return h;
 }
 function vEnd(){
   var tot=Object.keys(S.counts).length,h='<div class="card"><h2>Fin d\'inventaire</h2><p>'+tot+' produit'+(tot>1?'s':'')+' compté'+(tot>1?'s':'')+' sur '+S.products.length+'.</p>';
   if(!S.ended)return h+'<button class="primary" style="width:100%" data-act="end">Marquer fin d\'inventaire</button></div>';
   var P=problems();
-  h+='<div class="row"><span class="pill '+(P.ec.length?'warn':'ok')+'">'+P.ec.length+' écart'+(P.ec.length>1?'s':'')+'</span><span class="pill '+(P.ns.length?'warn':'ok')+'">'+P.ns.length+' non scanné'+(P.ns.length>1?'s':'')+'</span><span class="pill '+(P.unk.length?'bad':'ok')+'">'+P.unk.length+' code'+(P.unk.length>1?'s':'')+' inconnu'+(P.unk.length>1?'s':'')+'</span></div>'
+  h+='<div class="row"><span class="pill '+(P.ec.length?'warn':'ok')+'">'+P.ec.length+' écart'+(P.ec.length>1?'s':'')+'</span><span class="pill '+(P.ns.length?'warn':'ok')+'">'+P.ns.length+' non scanné'+(P.ns.length>1?'s':'')+'</span><span class="pill '+(P.unk.length?'bad':'ok')+'">'+P.unk.length+' hors liste</span></div>'
     +'<div class="row" style="margin-top:12px"><button class="primary grow" data-act="export">Exporter en Excel</button><button data-act="share">Partager (Drive…)</button><button data-act="reopen">Reprendre</button></div></div>';
   if(P.ec.length)h+='<div class="card"><h2>Écarts avec PrestaShop</h2><div class="list">'+P.ec.map(function(x){var p=S.products[x.i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+' · PrestaShop '+p.stock+' · compté '+S.counts[x.i]+'</div></div><span class="pill '+(x.d<0?'bad':'warn')+'">'+(x.d>0?'+':'')+x.d+'</span></div>';}).join('')+'</div></div>';
   if(P.ns.length)h+='<div class="card"><h2>Jamais scannés</h2><div class="list">'+P.ns.map(function(x){var p=S.products[x.i];return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(p.name)+'</div><div class="meta">Réf. '+esc(p.ref)+'</div></div><span class="pill warn">stock '+p.stock+'</span></div>';}).join('')+'</div></div>';
-  if(P.unk.length)h+='<div class="card"><h2>Codes inconnus</h2><div class="list">'+P.unk.map(function(u){return '<div class="item"><div class="txt meta">'+esc(u.code)+'</div></div>';}).join('')+'</div></div>';
+  if(P.unk.length)h+='<div class="card"><h2>Hors liste</h2><div class="list">'+P.unk.map(function(u){return '<div class="item"><div class="txt"><div class="name" style="font-size:1rem">'+esc(u.code)+'</div>'+(u.note?'<div class="meta">'+esc(u.note)+'</div>':'')+'</div><span class="pill bad">qté '+u.qty+'</span></div>';}).join('')+'</div></div>';
   if(!P.ec.length&&!P.ns.length&&!P.unk.length)h+='<div class="banner ok">Aucun problème : le comptage correspond au stock PrestaShop.</div>';
   return h;
 }
@@ -496,12 +531,18 @@ function render(){
 document.addEventListener("click",function(e){
   var tb=e.target.closest(".tab");if(tb){UI.tab=tb.dataset.tab;render();return;}
   var b=e.target.closest("[data-act]");if(!b)return;
-  var a=b.dataset.act,i=parseInt(b.dataset.i,10);
+  var a=b.dataset.act,i=parseInt(b.dataset.i,10),k=parseInt(b.dataset.k,10);
   if(a==="goto-data"){UI.tab="data";render();}
   else if(a==="sample"){loadSample();}
   else if(a==="cancel"){UI.cur=null;UI.cool=Date.now()+1200;render();}
   else if(a==="assoc"){associate(i);}
-  else if(a==="skip"){skipUnknown();}
+  else if(a==="pick"){UI.search=null;UI.cur=i;render();focusQty();}
+  else if(a==="search"){UI.search={q:""};render();focusSearch();}
+  else if(a==="sclose"){UI.search=null;UI.cool=Date.now()+1200;render();}
+  else if(a==="xnew"){UI.unk.extra=true;render();focusQty();}
+  else if(a==="xback"){UI.unk.extra=false;render();focusSearch();}
+  else if(a==="ignore"){UI.unk=null;UI.cool=Date.now()+1800;render();}
+  else if(a==="xdel"){S.extras.splice(k,1);save();render();}
   else if(a==="reset"){delete S.counts[i];save();render();toast("Retiré du comptage");}
   else if(a==="end"){S.ended=true;save();render();}
   else if(a==="reopen"){S.ended=false;save();UI.tab="scan";render();}
@@ -514,16 +555,18 @@ document.addEventListener("click",function(e){
   else if(a==="cancel-import"){UI.pending=null;render();}
   else if(a==="clear"){UI.confirmClear=true;render();}
   else if(a==="clear-no"){UI.confirmClear=false;render();}
-  else if(a==="clear-yes"){S.counts={};S.unknown=[];S.ended=false;UI.confirmClear=false;UI.cur=null;UI.unk=null;save();render();toast("Comptage effacé");}
+  else if(a==="clear-yes"){S.counts={};S.unknown=[];S.extras=[];S.ended=false;UI.confirmClear=false;UI.cur=null;UI.unk=null;save();render();toast("Comptage effacé");}
 });
 document.addEventListener("submit",function(e){
   e.preventDefault();
   if(e.target.id==="scan-form")submitCode($("#code").value);
   else if(e.target.id==="qty-form")addQty();
+  else if(e.target.id==="extra-form")addExtra();
 });
 document.addEventListener("change",function(e){
   var t=e.target;
   if(t.id==="file")onFile(e);
+  else if(t.classList&&t.classList.contains("xedit")){var kx=parseInt(t.dataset.k,10),nx=parseInt(t.value,10);if(isNaN(nx)||nx<0){t.value=S.extras[kx].qty;toast("Quantité invalide");return;}S.extras[kx].qty=nx;save();toast("Quantité corrigée : "+nx);}
   else if(t.classList&&t.classList.contains("edit")){
     var i=parseInt(t.dataset.i,10),n=parseInt(t.value,10);
     if(isNaN(n)||n<0){t.value=S.counts[i];toast("Quantité invalide");return;}
@@ -533,7 +576,7 @@ document.addEventListener("change",function(e){
 document.addEventListener("input",function(e){
   var t=e.target;
   if(t.id==="done-q"){UI.doneQ=t.value;var pos=t.selectionStart;render();var el=$("#done-q");el.focus();el.setSelectionRange(pos,pos);}
-  else if(t.id==="unk-q"&&UI.unk){UI.unk.q=t.value;var p2=t.selectionStart;render();var el2=$("#unk-q");el2.focus();el2.setSelectionRange(p2,p2);}
+  else if(t.id==="sq"&&(UI.unk||UI.search)){(UI.unk||UI.search).q=t.value;var p2=t.selectionStart;render();var el2=$("#sq");el2.focus();el2.setSelectionRange(p2,p2);}
 });
 
 /* ---------- verrou ---------- */
